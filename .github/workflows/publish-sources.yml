@@ -6,7 +6,7 @@ on:
     paths: ['.github/workflows/publish-sources.yml']
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: verify-ffmpeg-9f57947a5bd530d8
@@ -34,31 +34,3 @@ jobs:
           cmp SHA256.txt expected.txt
           sha256sum --check expected.txt
           unzip -tq "$ARCHIVE"
-      - name: Switch the verified release description to the GitHub download
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY/releases/483998804"
-          gh api "$api" > current.json
-          python3 - <<'PY'
-          import hashlib, json, os
-          data=json.load(open('current.json'))
-          asset=os.environ['ARCHIVE']
-          link='https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/releases/download/'+os.environ['TAG']+'/'+asset
-          assert data['tag_name']==os.environ['TAG'] and not data['draft'] and not data.get('immutable')
-          assert any(a['browser_download_url']==link and a['digest']=='sha256:'+os.environ['SHA256'] for a in data['assets'])
-          body=data['body']
-          if '[Download on GitHub]('+link+')' in body:
-              raise SystemExit(0)
-          assert hashlib.sha256(body.encode()).hexdigest()=='676b590c09a2df33cd7c9be4beea9dd506a875cd44c5f53e8342a7d3f2601eda'
-          start=body.index('[Original download](')
-          end=body.index(')',start)
-          new=body[:start]+'[Download on GitHub]('+link+body[end:]
-          with open('update.json','x') as out:
-              json.dump({'body':new},out)
-          PY
-          if test -f update.json; then
-            gh api --method PATCH "$api" --input update.json --jq .html_url
-          fi
