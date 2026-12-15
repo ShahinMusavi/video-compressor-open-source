@@ -1,60 +1,64 @@
-name: Publish verified FFmpeg source archive
+name: Verify public FFmpeg source downloads
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/publish-sources.yml']
-  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: publish-ffmpeg-9f57947a5bd530d8
+  group: verify-ffmpeg-9f57947a5bd530d8
   cancel-in-progress: false
 
 jobs:
-  publish:
+  verify:
     if: github.repository == 'ShahinMusavi/video-compressor-open-source' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
     env:
       ARCHIVE: ffmpeg-sources-9f57947a5bd530d8.zip
       TAG: ffmpeg-9f57947a5bd530d8
       SHA256: 154ee558425ee03e08718e1916b93d0ade0b62ce56e4625d1335126d7f82b291
-      ORIGIN: https://m.usavi.ir/app/video-compressor/info
     steps:
-      - name: Fetch and verify the component ZIP without executing its contents
+      - name: Validate release assets without using a GitHub login
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --proto '=https' --max-time 150 --retry 2 --max-filesize 109876366 "$ORIGIN/$ARCHIVE" -o "$ARCHIVE"
-          printf '%s  %s\n' "$SHA256" "$ARCHIVE" > SHA256.txt
-          sha256sum --check SHA256.txt
-          unzip -tq "$ARCHIVE"
-      - name: Publish only the named archive and its checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" --json isDraft --jq '.isDraft' > state; then
-            test "$(cat state)" = false || { echo "Existing draft preserved. Review before publishing."; exit 1; }
-            echo "Existing release preserved."
-          else
-            gh release create "$TAG" "$ARCHIVE" SHA256.txt --target "$GITHUB_SHA" \
-              --title "FFmpeg 5.1.4 sources - Video Compressor 1.3.10 (34) and R42" \
-              --notes "Open-source components for Android 1.3.10 (34) and web R42. Download $ARCHIVE under Assets. The automatic repository archives only contain project documentation and workflow files. SHA-256 \`$SHA256\`. [Original download]($ORIGIN/$ARCHIVE) · [Licenses]($ORIGIN/en/licenses.html)"
-          fi
-      - name: Verify the public downloads anonymously
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir published
-          cd published
           for name in "$ARCHIVE" SHA256.txt; do
-            curl -fsSL --proto '=https' --retry 4 --retry-all-errors --max-time 120 --max-filesize 109876366 \
+            curl -fsSL --proto '=https' --retry 2 --retry-all-errors --max-time 120 --max-filesize 109876366 \
               "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name" -o "$name"
           done
-          cmp SHA256.txt ../SHA256.txt
-          sha256sum --check ../SHA256.txt
+          printf '%s  %s\n' "$SHA256" "$ARCHIVE" > expected.txt
+          cmp SHA256.txt expected.txt
+          sha256sum --check expected.txt
+          unzip -tq "$ARCHIVE"
+      - name: Switch the verified release description to the GitHub download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases/483998804"
+          gh api "$api" > current.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          data=json.load(open('current.json'))
+          asset=os.environ['ARCHIVE']
+          link='https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/releases/download/'+os.environ['TAG']+'/'+asset
+          assert data['tag_name']==os.environ['TAG'] and not data['draft'] and not data.get('immutable')
+          assert any(a['browser_download_url']==link and a['digest']=='sha256:'+os.environ['SHA256'] for a in data['assets'])
+          body=data['body']
+          if '[Download on GitHub]('+link+')' in body:
+              raise SystemExit(0)
+          assert hashlib.sha256(body.encode()).hexdigest()=='676b590c09a2df33cd7c9be4beea9dd506a875cd44c5f53e8342a7d3f2601eda'
+          start=body.index('[Original download](')
+          end=body.index(')',start)
+          new=body[:start]+'[Download on GitHub]('+link+body[end:]
+          with open('update.json','x') as out:
+              json.dump({'body':new},out)
+          PY
+          if test -f update.json; then
+            gh api --method PATCH "$api" --input update.json --jq .html_url
+          fi
